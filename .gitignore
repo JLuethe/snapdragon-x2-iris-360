@@ -1,0 +1,12 @@
+upstream/
+.venv/
+__pycache__/
+.pytest_cache/
+.ruff_cache/
+output/
+*.log
+*.safetensors
+*.pt
+*.png
+*.jpg
+*.jpeg
