@@ -1,5 +1,7 @@
 # Iris-360 on Snapdragon X2
 
+**License** — [MIT](LICENSE) covers independent contributions only. [Third-party terms](THIRD_PARTY_NOTICES.md) apply to upstream components, modifications and model weights.
+
 An independent ARM64 Linux experiment with [Iris-360 Fast](https://github.com/speridlabs/iris-360). The launcher accepts a prompt, up to four photos, or both. Its target output is a 3200 × 1600 panorama for [Mundus on Snapdragon X2](https://github.com/JLuethe/snapdragon-x2-mundus).
 
 **Status** — Five offline checks passed on a Zenbook A16 with PyTorch 2.13.0+cpu. The launcher rendered a 1024 × 512 PNG with equirectangular metadata using the upstream miniature test weights. These exercise loading, sampling, decoding and saving. Full 9B generation, image quality, memory use and runtime remain unverified.
