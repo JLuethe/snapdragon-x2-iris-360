@@ -1,8 +1,16 @@
 #!/usr/bin/env python3
 """Watch the X2 sensors, pause this job well below 85 C, fail closed."""
 
-import ctypes, time, subprocess, os, signal, sys
+import ctypes
+import mmap
+import os
+import signal
+import subprocess
+import sys
+import time
 from pathlib import Path
+
+from htp_watch import Pending, delay_ms
 
 zones = list(Path("/sys/class/thermal").glob("thermal_zone*/temp"))
 if len(zones) < 90:
@@ -27,11 +35,21 @@ os.environ["X2_GUARDED"] = "1"
 # kills this monitor before its signal handlers can perform cleanup.
 parent = os.getpid()
 libc = ctypes.CDLL(None)
+
+
 def bind_to_guard():
     PR_SET_PDEATHSIG = 1
     if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) or os.getppid() != parent:
         os._exit(125)
 
+
+heat_fd = os.memfd_create("x2-heat")
+os.ftruncate(heat_fd, 1)
+heat = mmap.mmap(heat_fd, 1)
+os.environ["X2_HEAT_FD"] = str(heat_fd)
+reader, writer = os.pipe()
+os.set_blocking(reader, False)
+os.environ["X2_HTP_PIPE"] = str(writer)
 proc = subprocess.Popen(
     [
         "uclampset",
@@ -43,8 +61,12 @@ proc = subprocess.Popen(
         *sys.argv[1:],
     ],
     start_new_session=True,
+    pass_fds=(writer, heat_fd),
     preexec_fn=bind_to_guard,
 )
+
+
+os.close(writer)
 
 
 def alive():
@@ -66,13 +88,29 @@ t0 = last = time.monotonic()
 maximum = temp
 pauses = 0
 recent = []
+watch = Pending()
+previous = t0
+timed_out = False
 try:
     while alive():
         temp, name = peak()
         maximum = max(temp, maximum)
+        heat[0] = delay_ms(temp)
         if temp >= 75000:
             send(signal.SIGKILL)
             raise SystemExit(f"Protection stop {temp} {name}")
+        now = time.monotonic()
+        try:
+            events = os.read(reader, 65536)
+        except BlockingIOError:
+            events = b""
+        if watch.update(events, now - previous, hot):
+            print("HTP response timeout after 120 active seconds", flush=True)
+            send(signal.SIGKILL)
+            proc.wait(timeout=10)
+            timed_out = True
+            break
+        previous = now
         if temp >= 63000 and not hot:
             send(signal.SIGSTOP)
             hot = True
@@ -101,6 +139,7 @@ try:
 finally:
     if alive():
         send(signal.SIGKILL)
+    os.close(reader)
     print(
         "peak C",
         maximum / 1000,
@@ -110,4 +149,29 @@ finally:
         round(time.monotonic() - t0, 2),
         flush=True,
     )
+if timed_out:
+    attempt = int(os.environ.get("X2_HTP_RETRY", "0"))
+    resumable = sys.argv[1:3] == ["./run", "iris_cpu.py"] or sys.argv[1:4] == [
+        "./run",
+        "--mundus",
+        "group_scene.py",
+    ]
+    if not resumable or not 0 <= attempt < 2:
+        raise SystemExit(86)
+    print(f"HTP restart {attempt + 1}/2 after cooldown", flush=True)
+    start = stable = time.monotonic()
+    while True:
+        temp, name = peak()
+        now = time.monotonic()
+        if temp >= 75000:
+            raise SystemExit(f"Protection stop {temp} {name}")
+        if temp > 55000:
+            stable = now
+        if now - start >= 120 and now - stable >= 60:
+            break
+        time.sleep(0.25)
+    os.environ["X2_HTP_RETRY"] = str(attempt + 1)
+    os.environ.pop("X2_HEAT_FD", None)
+    os.environ.pop("X2_HTP_PIPE", None)
+    os.execv(sys.executable, [sys.executable, *sys.argv])
 sys.exit(proc.returncode)

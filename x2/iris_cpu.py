@@ -2,6 +2,7 @@
 
 import argparse
 import json
+import os
 import resource
 from pathlib import Path
 
@@ -47,6 +48,8 @@ def generate(prompt, weights, seed, out, backend):
     }
     if backend == "hybrid":
         ident["mode"] = "x2-q8-flash-v1"
+        if os.environ.get("X2_VK_FP16") == "1":
+            ident["mode"] += "-vkfp16"
     manifest = cache / "run.json"
     if manifest.exists() and json.loads(manifest.read_text()) != ident:
         raise ValueError("Different request. Choose a new output folder.")

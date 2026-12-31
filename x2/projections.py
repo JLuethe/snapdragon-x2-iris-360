@@ -3,7 +3,10 @@ import os
 """Serial, synchronous grouped MoGe projections. One weight upload per layer."""
 import ctypes as C
 from pathlib import Path
+
 import torch
+
+from htp_watch import device_call
 
 P, I = C.c_void_p, C.c_int
 lib = C.CDLL(str(Path(__file__).with_name("groups.so")))
@@ -30,12 +33,17 @@ plugins = {
 
 
 class Device:
+    def call(self, fn, *args):
+        return device_call(self.name, fn, *args)
+
     def __init__(self, name):
         self.name = name
-        self.handle = lib.open_device(bytes(root / plugins[name]), name.encode())
+        self.handle = self.call(
+            lib.open_device, bytes(root / plugins[name]), name.encode()
+        )
         if not self.handle:
             raise RuntimeError(name)
-        self.arena = lib.scratch(self.handle, 80 << 20)
+        self.arena = self.call(lib.scratch, self.handle, 80 << 20)
         if not self.arena:
             raise MemoryError(name)
         self.graphs = {}
@@ -52,9 +60,9 @@ class Device:
             self.projections,
         )
         for g in self.graphs.values():
-            lib.close_graph(g)
-        lib.close_arena(self.arena)
-        lib.close_device(self.handle)
+            self.call(lib.close_graph, g)
+        self.call(lib.close_arena, self.arena)
+        self.call(lib.close_device, self.handle)
 
     def upload(self, modules):
         data = []
@@ -65,7 +73,9 @@ class Device:
             data.extend([mod.weight.half().contiguous(), mod.bias.float().contiguous()])
             dims.extend([k, n, n, 1])
         ptrs = (P * len(data))(*(t.data_ptr() for t in data))
-        index = lib.upload(self.handle, len(data), (I * len(dims))(*dims), ptrs)
+        index = self.call(
+            lib.upload, self.handle, len(data), (I * len(dims))(*dims), ptrs
+        )
         if index < 0:
             raise MemoryError(self.name)
         self.bytes += sum(t.numel() * t.element_size() for t in data)
@@ -82,12 +92,17 @@ class Device:
             rows = min(len(flat) - i, 1024)
             key = (first, rows)
             if key not in self.graphs:
-                g = lib.build_group(self.handle, self.arena, first, rows, pairs)
+                g = self.call(
+                    lib.build_group, self.handle, self.arena, first, rows, pairs
+                )
                 if not g:
                     raise RuntimeError(f"{self.name} rejected graph {key}")
                 self.graphs[key] = g
-            if lib.compute_group(
-                self.graphs[key], flat[i].data_ptr(), out[i].data_ptr()
+            if self.call(
+                lib.compute_group,
+                self.graphs[key],
+                flat[i].data_ptr(),
+                out[i].data_ptr(),
             ):
                 raise RuntimeError("Backend execution failed")
             self.calls += 1
