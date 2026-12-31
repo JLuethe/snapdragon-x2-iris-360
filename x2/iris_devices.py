@@ -30,7 +30,7 @@ def pace_gpu(sensors):
 class Accelerator(Device):
     def graph(self, key, build, *args):
         if key not in self.graphs:
-            graph = build(self.handle, self.arena, *args)
+            graph = self.call(build, self.handle, self.arena, *args)
             if not graph:
                 raise RuntimeError(f"{self.name} rejected {key}")
             self.graphs[key] = graph
@@ -47,7 +47,9 @@ class Accelerator(Device):
             raise ValueError("Expected INT8 weights and one CPU scale per output")
         w = w.contiguous()
         scale = scale.float().contiguous()
-        index = lib.iris_upload(self.handle, k, n, w.data_ptr(), scale.data_ptr(), slot)
+        index = self.call(
+            lib.iris_upload, self.handle, k, n, w.data_ptr(), scale.data_ptr(), slot
+        )
         if index < 0:
             raise RuntimeError("Unable to pack or upload Iris projection")
         if slot < 0:
@@ -55,7 +57,7 @@ class Accelerator(Device):
         return index
 
     def reserve(self, k, n, count):
-        first = lib.iris_reserve(self.handle, k, n, count)
+        first = self.call(lib.iris_reserve, self.handle, k, n, count)
         if first < 0:
             raise MemoryError("INT8 weight group allocation failed")
         self.bytes += k * n // 32 * 34 * count
@@ -72,14 +74,14 @@ class Accelerator(Device):
                 raise ValueError("Wrong input shape or device")
             flat = x.reshape(-1, k)
             result = x.new_empty(len(flat), n)
+            out = torch.empty(512, n)
+            g = self.graph(("int8", index, 512), lib.iris_mm, index, 512)
             for offset in range(0, len(flat), 512):
                 chunk = flat[offset : offset + 512].float().contiguous()
                 rows = len(chunk)
                 if rows < 512:
                     chunk = torch.nn.functional.pad(chunk, (0, 0, 0, 512 - rows))
-                g = self.graph(("int8", index, 512), lib.iris_mm, index, 512)
-                out = torch.empty(512, n)
-                if lib.compute_group(g, chunk.data_ptr(), out.data_ptr()):
+                if self.call(lib.compute_group, g, chunk.data_ptr(), out.data_ptr()):
                     raise RuntimeError("INT8 matmul")
                 result[offset : offset + rows].copy_(out[:rows])
                 self.calls += 1
@@ -122,6 +124,7 @@ class Accelerator(Device):
                 torch.empty(seq, dim, dtype=t)
                 for t in (torch.float32, torch.float16, torch.float16)
             ]
+        scratch = torch.empty(seq, group, dim)
         for b in range(batch):
             for first in range(0, heads, group):
                 if sensors:
@@ -147,7 +150,7 @@ class Accelerator(Device):
                             (q, k, v), (torch.float32, torch.float16, torch.float16)
                         )
                     ]
-                out = torch.empty(seq, size, dim)
+                out = scratch if size == group else torch.empty(seq, size, dim)
                 if lib.iris_attend(g, *(x.data_ptr() for x in inputs), out.data_ptr()):
                     raise RuntimeError("Vulkan attention")
                 result[b, :, take].copy_(out)
@@ -159,21 +162,21 @@ class Accelerator(Device):
     def feedforward(self, x, gate, up, down, width):
         flat = x.reshape(-1, x.size(-1))
         result = x.new_empty(len(flat), width)
+        g = self.graph(
+            ("ff", gate, up, down, 256),
+            lib.iris_ff,
+            gate,
+            up,
+            down,
+            256,
+        )
+        out = torch.empty(256, width)
         for i in range(0, len(flat), 256):
             chunk = flat[i : i + 256].float().contiguous()
             rows = len(chunk)
             if rows < 256:
                 chunk = torch.nn.functional.pad(chunk, (0, 0, 0, 256 - rows))
-            g = self.graph(
-                ("ff", gate, up, down, len(chunk)),
-                lib.iris_ff,
-                gate,
-                up,
-                down,
-                len(chunk),
-            )
-            out = torch.empty(len(chunk), width)
-            if lib.compute_group(g, chunk.data_ptr(), out.data_ptr()):
+            if self.call(lib.compute_group, g, chunk.data_ptr(), out.data_ptr()):
                 raise RuntimeError("INT8 MLP")
             result[i : i + rows].copy_(out[:rows])
             self.calls += 1
@@ -217,7 +220,9 @@ class Accelerator(Device):
                             ("conv", idx, ph, pw), lib.iris_conv, idx, ph, pw
                         )
                         out = x.new_empty(oc, ph, pw)
-                        if lib.compute_group(g, piece.data_ptr(), out.data_ptr()):
+                        if self.call(
+                            lib.compute_group, g, piece.data_ptr(), out.data_ptr()
+                        ):
                             raise RuntimeError("VAE convolution")
                         target = result[i, :, y : y + tile, col : col + tile]
                         target.copy_(

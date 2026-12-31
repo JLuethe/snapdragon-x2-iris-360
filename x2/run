@@ -14,7 +14,8 @@ export ADSP_LIBRARY_PATH="$root/local/hexagon/dsp"
 rpc=${X2_RPC_LIB:-"$here/../../X2-NVIDIA-Nemotron-Labs-Dory2.0/.local/v04/rpc-lib"}
 export LD_LIBRARY_PATH="$lib:$ADSP_LIBRARY_PATH:$rpc${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 unset X2_AUDIO_HTP
-export GGML_HEXAGON_HOSTBUF=0 GGML_HEXAGON_NDEV=1 GGML_VK_DISABLE_F16=1
+export GGML_HEXAGON_HOSTBUF=0 GGML_HEXAGON_NDEV=1
+if [[ ${X2_VK_FP16:-0} == 1 ]]; then unset GGML_VK_DISABLE_F16; else export GGML_VK_DISABLE_F16=1; fi
 export VK_DRIVER_FILES=${VK_DRIVER_FILES:-/usr/share/vulkan/icd.d/freedreno_icd.json}
 if [[ ! -f "$root/engine/ggml/include/ggml.h" || ! -f "$lib/libggml.so" ]]; then
     echo 'Missing GGML build. See x2/README.md and set X2_ENGINE_ROOT.' >&2

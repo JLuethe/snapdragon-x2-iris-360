@@ -81,3 +81,17 @@ The seed-7 courtyard run completed all eight steps. Wall times include thermal p
 The observed 3.88× speedup covers one step under different background loads. The CPU-only run stopped after three saved steps. The corresponding denoiser outputs differed by 0.584%, 0.717% and 0.814% in relative L2. Later comparisons include accumulated differences. There is no full CPU image comparison.
 
 In a separate synthetic 257-token test with real weights, the 32 blocks took 78.68 s on CPU and 5.21–5.40 s on hybrid after device setup. Relative L2 difference was 6.59%. A 96 × 96 test decode took 810 ms on CPU and 238–300 ms on hybrid. These short tests do not predict full generation time.
+
+## Recovery from a missing Hexagon response
+
+The [pinned engine](https://github.com/tc-mb/llama.cpp-omni/blob/0f7114f0cbe46ae487f6befe2ccd38afaff20ff2/ggml/src/ggml-hexagon/ggml-hexagon.cpp#L2124-L2143) retries expired reads while responses remain pending. An A16 run stopped advancing for over eight hours while FastRPC reported repeated response timeouts. The reason the DSP stopped replying is unknown.
+
+The Linux guard times each serial HTP call in a separate process. It excludes thermal pauses and ignores concurrent Vulkan progress. After 120 active seconds without a return, it terminates the worker group and waits for it to exit. Only the Iris panorama and Mundus reconstruction launchers retry, at most twice per invocation. Each retry waits at least two minutes including a final minute at or below 55°C. Exhaustion returns code 86. Iris reuses complete checkpoints. A failed reconstruction starts the current stage again. A thermal protection stop is separate and exits without an internal retry.
+
+Run `python3 -m unittest test_watch` from this directory. The integration test uses a fake hung worker with shortened timings on the A16. It does not require an actual DSP fault.
+
+## Performance options
+
+The guard adds a short delay before HTP calls as the hottest sensor rises above 57°C. The 63°C pause and 75°C stop remain in force. Projection, feed-forward and attention loops reuse output buffers across tiles.
+
+Set `X2_VK_FP16=1` to let the Vulkan backend use its FP16 kernels. Use a fresh output directory for a different precision mode. A single A16 run of `iris_block_test.py` measured 15.80 seconds with the default and 11.05 seconds with FP16 enabled. Sampled relative L2 error was about 0.75% for both. These are single-block measurements. Sustained speed, thermal pauses and full-image quality need separate testing.
