@@ -1,0 +1,113 @@
+#!/usr/bin/env python3
+"""Watch the X2 sensors, pause this job well below 85 C, fail closed."""
+
+import ctypes, time, subprocess, os, signal, sys
+from pathlib import Path
+
+zones = list(Path("/sys/class/thermal").glob("thermal_zone*/temp"))
+if len(zones) < 90:
+    raise SystemExit("Insufficient thermal sensors")
+sensors = [
+    (os.open(p, os.O_RDONLY), (p.parent / "type").read_text().strip()) for p in zones
+]
+
+
+def peak():
+    return max((int(os.pread(fd, 40, 0)), name) for fd, name in sensors)
+
+
+temp, name = peak()
+if temp > 63000:
+    print("Waiting for cooldown", temp, name, flush=True)
+    while peak()[0] > 55000:
+        time.sleep(0.3)
+os.sched_setaffinity(0, {0, 1, 2, 3, 4, 5})
+os.environ["X2_GUARDED"] = "1"
+# The launcher execs the model in place. Ensure it also dies if Linux
+# kills this monitor before its signal handlers can perform cleanup.
+parent = os.getpid()
+libc = ctypes.CDLL(None)
+def bind_to_guard():
+    PR_SET_PDEATHSIG = 1
+    if libc.prctl(PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) or os.getppid() != parent:
+        os._exit(125)
+
+proc = subprocess.Popen(
+    [
+        "uclampset",
+        "-m",
+        "0",
+        "-M",
+        os.environ.get("X2_UCLAMP", "220"),
+        "--",
+        *sys.argv[1:],
+    ],
+    start_new_session=True,
+    preexec_fn=bind_to_guard,
+)
+
+
+def alive():
+    return proc.poll() is None
+
+
+def send(sig):
+    os.killpg(proc.pid, sig)
+
+
+def shutdown(signum, frame):
+    raise SystemExit(128 + signum)
+
+
+signal.signal(signal.SIGTERM, shutdown)
+signal.signal(signal.SIGHUP, shutdown)
+hot = False
+t0 = last = time.monotonic()
+maximum = temp
+pauses = 0
+recent = []
+try:
+    while alive():
+        temp, name = peak()
+        maximum = max(temp, maximum)
+        if temp >= 75000:
+            send(signal.SIGKILL)
+            raise SystemExit(f"Protection stop {temp} {name}")
+        if temp >= 63000 and not hot:
+            send(signal.SIGSTOP)
+            hot = True
+            now = time.monotonic()
+            recent = [t for t in recent if now - t < 60] + [now]
+            earliest = now + (60 if len(recent) >= 5 else 1)
+            pauses += 1
+        elif hot and temp <= 55000 and time.monotonic() >= earliest:
+            send(signal.SIGCONT)
+            hot = False
+        if time.monotonic() - last > 10:
+            last = time.monotonic()
+            print(
+                "thermal",
+                round(last - t0),
+                "s",
+                temp / 1000,
+                name,
+                "max",
+                maximum / 1000,
+                "pauses",
+                pauses,
+                flush=True,
+            )
+        time.sleep(0.004)
+finally:
+    if alive():
+        send(signal.SIGKILL)
+    print(
+        "peak C",
+        maximum / 1000,
+        "pauses",
+        pauses,
+        "wall s",
+        round(time.monotonic() - t0, 2),
+        flush=True,
+    )
+sys.exit(proc.returncode)

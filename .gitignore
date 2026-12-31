@@ -10,3 +10,7 @@ output/
 *.png
 *.jpg
 *.jpeg
+
+*.so
+*.part
+!docs/courtyard.jpg

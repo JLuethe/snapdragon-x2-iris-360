@@ -14,3 +14,8 @@ Setup downloads the SDK and dependencies separately. Full generation also
 requires model weights. Review the upstream noncommercial terms before
 running the model. The MIT grant does not authorize commercial deployment
 or hosting of these components.
+
+
+## X2 runtime
+
+MIT also covers the independent integration code in `x2/`. Upstream code, changes to it, native libraries, model weights and generated outputs are outside that grant. The X2 path depends on [GGML from llama.cpp-omni](https://github.com/tc-mb/llama.cpp-omni/tree/0f7114f0cbe46ae487f6befe2ccd38afaff20ff2), the external Qualcomm SDK, FastRPC and Vulkan drivers. Their respective licenses apply. No SDK, native plugin or model weights are bundled. The courtyard image is an AI-generated example.

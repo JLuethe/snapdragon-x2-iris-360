@@ -1,0 +1,6 @@
+#!/bin/bash
+set -eu
+cd "$(dirname "$0")"
+iris=..
+export OMP_NUM_THREADS=6 OPENBLAS_NUM_THREADS=1 GOMP_CPU_AFFINITY=0-5 HF_HUB_OFFLINE=1
+exec ./run iris_cpu.py --weights "$iris/output/fast" "$@"

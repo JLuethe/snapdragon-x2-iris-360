@@ -4,7 +4,15 @@
 
 An independent ARM64 Linux experiment with [Iris-360 Fast](https://github.com/speridlabs/iris-360). The launcher accepts a prompt, up to four photos, or both. Its target output is a 3200 × 1600 panorama for [Mundus on Snapdragon X2](https://github.com/JLuethe/snapdragon-x2-mundus).
 
-**Status** — Five offline checks passed on a Zenbook A16 with PyTorch 2.13.0+cpu. The launcher rendered a 1024 × 512 PNG with equirectangular metadata using the upstream miniature test weights. These exercise loading, sampling, decoding and saving. Full 9B generation, image quality, memory use and runtime remain unverified.
+## Full Fast run on Snapdragon X2
+
+The [experimental hybrid backend](x2/README.md) completed all eight steps on an ASUS Zenbook A16. It uses Hexagon v81 for INT8 projections, Adreno Vulkan for attention and decoder convolutions, and Oryon CPU for the remaining work. The official weights are unchanged.
+
+![AI-generated Tuscan courtyard from Iris-360 Fast](docs/courtyard.jpg)
+
+The full 3200 × 1600 PNG took **94 minutes 38 seconds** with a peak process RSS of 18.92 GiB. The thermal guard recorded a maximum of 74.9°C. One matching denoising step took 11 minutes 3 seconds on hybrid and 42 minutes 51 seconds on CPU. The CPU-only run was incomplete. See [setup, benchmarks and limitations](x2/README.md).
+
+Use the [companion scene command](https://github.com/JLuethe/snapdragon-x2-mundus/tree/main/x2) for a prompt-to-3D workflow. The CPU launcher below also accepts photo guidance.
 
 ## Setup and offline checks
 
@@ -19,7 +27,7 @@ cd snapdragon-x2-iris-360
 
 Setup checks out the [pinned SDK](https://github.com/speridlabs/iris-360/tree/a0d02bbb7db24f8a5fbde17e1109d93e66c2e85e) and creates a Python 3.12 environment. The checks build miniature weights locally. Neither command downloads production weights.
 
-## Experimental full run
+## CPU generation
 
 The first run downloads the selected [model files](https://huggingface.co/speridlabs/iris-360) into the Hugging Face cache. The upstream SDK estimates about 15 GiB of weights for this configuration. Allow additional memory for inference. Use `--weights /path/to/local/repository` with an existing model directory.
 
@@ -40,4 +48,4 @@ With the Mundus companion installed alongside this checkout, pass the generated 
   output/harbour.png --out output/harbour
 ```
 
-Open `output/harbour/preview.html` locally or load `output/harbour/world.ply` in a Gaussian splat viewer. This two-stage workflow still needs an end-to-end test with a full Iris render.
+Open `output/harbour/preview.html` locally or load `output/harbour/world.ply` in a Gaussian splat viewer.

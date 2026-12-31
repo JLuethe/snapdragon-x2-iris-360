@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# Build into a dedicated, user-supplied directory. SDK and FastRPC are external.
+set -euo pipefail
+cd "$(dirname "$0")"
+if [[ ${X2_GUARDED:-0} != 1 ]]; then exec ./cool ./build-backends; fi
+: "${X2_ENGINE_ROOT:?Set X2_ENGINE_ROOT to an absolute build directory}"
+: "${HEXAGON_SDK_ROOT:?Set HEXAGON_SDK_ROOT to your installed SDK}"
+: "${HEXAGON_TOOLS_ROOT:?Set HEXAGON_TOOLS_ROOT to the installed Hexagon tools directory}"
+[[ "$X2_ENGINE_ROOT" == /* ]] || { echo "Absolute path required" >&2; exit 1; }
+root=$X2_ENGINE_ROOT
+engine=$root/engine
+rev=0f7114f0cbe46ae487f6befe2ccd38afaff20ff2
+mkdir -p "$root/local/hexagon"
+if [[ ! -d "$engine" ]]; then
+    git clone --no-checkout https://github.com/tc-mb/llama.cpp-omni.git "$engine"
+    git -C "$engine" checkout --detach "$rev"
+fi
+[[ $(git -C "$engine" rev-parse HEAD) == "$rev" ]] || { echo "Unexpected engine revision" >&2; exit 1; }
+cmake -S "$engine" -B "$engine/build" -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON
+cmake --build "$engine/build" --target ggml -j2
+cmake -S "$engine" -B "$root/local/vulkan" -DCMAKE_BUILD_TYPE=Release -DGGML_BACKEND_DL=ON \
+    -DGGML_VULKAN=ON -DCMAKE_SKIP_RPATH=ON -DGGML_CCACHE=OFF
+cmake --build "$root/local/vulkan" --target ggml-vulkan -j2
+src=$engine/ggml
+htp=$src/src/ggml-hexagon
+inc=$HEXAGON_SDK_ROOT/incs
+cd "$root/local/hexagon"
+sed 's/ -flto / /' "$htp/htp/cmake-toolchain.cmake" >toolchain.cmake
+cmake -S "$htp/htp" -B dsp -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_TOOLCHAIN_FILE="$PWD/toolchain.cmake" -DHEXAGON_SDK_ROOT="$HEXAGON_SDK_ROOT" \
+    -DHEXAGON_TOOLS_ROOT="$HEXAGON_TOOLS_ROOT" -DGGML_HEXAGON_FP32_QUANTIZE_GROUP_SIZE=128 \
+    -DDSP_VERSION=v81 -DPREBUILT_LIB_DIR=toolv21_v81
+cmake --build dsp -j2
+cc -O2 -fPIC -Idsp -I"$inc" -I"$inc/stddef" -I"$htp/htp" -c dsp/htp_iface_stub.c
+c++ -O2 -DNDEBUG -std=c++17 -fPIC -shared -DGGML_BACKEND_DL -DGGML_BACKEND_BUILD \
+    -I"$src/include" -I"$src/src" -I"$htp/htp" -Idsp -I"$inc" -I"$inc/stddef" \
+    "$htp"/*.cpp htp_iface_stub.o -L"$engine/build/bin" -lggml-base -ldl -pthread \
+    -o libggml-hexagon.so
